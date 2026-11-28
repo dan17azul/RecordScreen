@@ -1,0 +1,277 @@
+import { useEffect, useState } from 'react';
+import { Download, Film, Loader2 } from 'lucide-react';
+import type { ExportFormat, ExportQuality, RecordingClip } from '../types/studio';
+import { transcodeInBrowser } from '../utils/clientTranscode';
+import { formatBytes, formatDurationMs } from '../utils/formatters';
+
+interface ExportPanelProps {
+  clip: RecordingClip | null;
+  onGoToStudio: () => void;
+}
+
+const FORMAT_OPTIONS: Array<{
+  id: ExportFormat;
+  title: string;
+  desc: string;
+}> = [
+  { id: 'mp4', title: 'MP4 (H.264 + AAC)', desc: 'Compatibilidad universal en web, móvil y editores' },
+  { id: 'webm', title: 'WebM (VP9 + Opus)', desc: 'Formato web ligero de alta eficiencia' },
+  { id: 'mov', title: 'MOV (QuickTime)', desc: 'Ideal para Final Cut, Premiere y macOS' },
+  { id: 'mkv', title: 'MKV (Matroska)', desc: 'Contenedor flexible de alta fidelidad' },
+  { id: 'gif', title: 'GIF animado', desc: 'Para documentación, guías y mensajería' },
+];
+
+export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
+  const [format, setFormat] = useState<ExportFormat>('mp4');
+  const [quality, setQuality] = useState<ExportQuality>('balanced');
+  const [filename, setFilename] = useState('grabacion-cromastudio');
+  const [isExporting, setIsExporting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (clip) {
+      setFilename(clip.name);
+      setErrorMsg(null);
+      setStatusMsg(null);
+    }
+  }, [clip]);
+
+  if (!clip) {
+    return (
+      <div className="p-6 flex flex-col items-center justify-center text-center h-full">
+        <Film className="w-8 h-8 text-slate-600 mb-3" />
+        <h3 className="text-sm font-semibold text-slate-200 mb-1">Sin grabación seleccionada</h3>
+        <p className="text-xs text-slate-400 leading-relaxed mb-4">
+          Graba un clip en el estudio o elige uno de tu biblioteca para previsualizarlo y exportarlo al formato que prefieras.
+        </p>
+        <button
+          type="button"
+          onClick={onGoToStudio}
+          className="px-4 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-slate-100 cursor-pointer"
+        >
+          Volver al estudio
+        </button>
+      </div>
+    );
+  }
+
+  const triggerDownload = (blob: Blob, ext: string) => {
+    const cleanBase = filename.trim().replace(/[^a-zA-Z0-9_\-\s.]/g, '') || 'grabacion-cromastudio';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${cleanBase}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const handleExport = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+
+    // Direct instant download when matching raw captured container at balanced/native
+    if (format === clip.sourceExt && quality === 'balanced') {
+      triggerDownload(clip.blob, format);
+      setStatusMsg(`Descargado directamente como .${format.toUpperCase()}`);
+      return;
+    }
+
+    setIsExporting(true);
+    setStatusMsg(`Preparando conversión a ${format.toUpperCase()}...`);
+
+    try {
+      let useServerTranscode = false;
+      try {
+        const capRes = await fetch('./api/capabilities');
+        if (capRes.ok) {
+          const cap = (await capRes.json()) as { transcoderAvailable?: boolean };
+          useServerTranscode = Boolean(cap.transcoderAvailable);
+        }
+      } catch {
+        useServerTranscode = false;
+      }
+
+      let convertedBlob: Blob;
+
+      if (useServerTranscode) {
+        setStatusMsg(`Convirtiendo a ${format.toUpperCase()} en el servidor...`);
+        const params = new URLSearchParams({
+          format,
+          quality,
+          sourceExt: clip.sourceExt,
+          filename: filename.trim() || clip.name,
+        });
+
+        const response = await fetch(`./api/transcode?${params.toString()}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+          },
+          body: clip.blob,
+        });
+
+        if (!response.ok) {
+          let serverError = 'No se pudo convertir el video.';
+          try {
+            const data = (await response.json()) as { error?: string };
+            if (data.error) serverError = data.error;
+          } catch {
+            // ignore parse error
+          }
+          throw new Error(serverError);
+        }
+
+        convertedBlob = await response.blob();
+      } else {
+        setStatusMsg(`Cargando motor de video en el navegador...`);
+        convertedBlob = await transcodeInBrowser(
+          clip.blob,
+          clip.sourceExt,
+          format,
+          quality,
+          (pct) => setStatusMsg(`Convirtiendo a ${format.toUpperCase()} (${pct}%)...`)
+        );
+      }
+
+      triggerDownload(convertedBlob, format);
+      setStatusMsg(
+        `Exportado como .${format.toUpperCase()} (${formatBytes(convertedBlob.size)})`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error inesperado al exportar.');
+      setStatusMsg(null);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  return (
+    <div className="divide-y divide-white/[0.07]">
+      {/* Video Preview */}
+      <div className="p-4 space-y-2.5">
+        <div className="rounded-lg overflow-hidden bg-black border border-white/[0.08] aspect-video">
+          <video
+            key={clip.url}
+            src={clip.url}
+            controls
+            playsInline
+            className="w-full h-full object-contain"
+          />
+        </div>
+
+        <div className="flex items-center justify-between text-xs text-slate-400">
+          <span className="font-mono tabular-nums">{formatDurationMs(clip.durationMs)}</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">
+            {clip.width} × {clip.height}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{formatBytes(clip.blob.size)}</span>
+        </div>
+      </div>
+
+      {/* Format & Quality */}
+      <div className="p-4 space-y-3">
+        <div className="space-y-1.5">
+          <label htmlFor="export-filename" className="block text-xs font-medium text-slate-300">
+            Nombre del archivo
+          </label>
+          <input
+            id="export-filename"
+            type="text"
+            value={filename}
+            onChange={(e) => setFilename(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg bg-[#0B0D11] border border-white/[0.09] text-xs text-slate-100 focus-visible:outline-2 focus-visible:outline-red-500"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-slate-300">Formato de exportación</span>
+          <div className="space-y-1.5">
+            {FORMAT_OPTIONS.map((opt) => {
+              const active = format === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFormat(opt.id)}
+                  className={`w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white/[0.09] border-white/25 text-white'
+                      : 'bg-[#0B0D11] border-white/[0.07] text-slate-300 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold">{opt.title}</span>
+                    {opt.id === clip.sourceExt && (
+                      <span className="text-[11px] text-emerald-400">Nativo</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-slate-300">Calidad</span>
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-[#0B0D11] border border-white/[0.08]">
+            {[
+              { id: 'high' as const, label: 'Alta' },
+              { id: 'balanced' as const, label: 'Equilibrada' },
+              { id: 'compact' as const, label: 'Ligera' },
+            ].map((q) => (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => setQuality(q.id)}
+                className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                  quality === q.id
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {errorMsg && (
+          <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
+            {errorMsg}
+          </p>
+        )}
+
+        {statusMsg && !errorMsg && (
+          <p className="text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2">
+            {statusMsg}
+          </p>
+        )}
+
+        <button
+          type="button"
+          disabled={isExporting}
+          onClick={handleExport}
+          className="w-full py-2.5 px-4 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        >
+          {isExporting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Exportando {format.toUpperCase()}...</span>
+            </>
+          ) : (
+            <>
+              <Download className="w-4 h-4" />
+              <span>Exportar .{format.toUpperCase()}</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}

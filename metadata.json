@@ -1,0 +1,12 @@
+{
+  "name": "CromaStudio",
+  "description": "Aplicación de grabación de pantalla, ventana o área personalizada con cámara web en vivo, máscaras poligonales personalizables, mezcla de audio y exportación multiformato.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "display-capture"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
