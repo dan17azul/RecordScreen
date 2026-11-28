@@ -2,9 +2,8 @@ name: Desplegar en GitHub Pages
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches-ignore:
+      - gh-pages
   workflow_dispatch:
 
 permissions:
@@ -36,6 +35,8 @@ jobs:
 
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Subir artefacto de Pages
         uses: actions/upload-pages-artifact@v3
