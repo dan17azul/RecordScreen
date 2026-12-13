@@ -69,13 +69,29 @@ function makeEven(n: number): number {
   return Math.max(2, Math.floor(n / 2) * 2);
 }
 
-const SUBTITLE_STORAGE_KEY = 'cromastudio_subtitle_style_v1';
+const SUBTITLE_STORAGE_KEY = 'cromastudio_subtitle_style_v2';
 
 function loadInitialSubtitleStyle(): SubtitleStyleConfig {
   try {
     const raw = localStorage.getItem(SUBTITLE_STORAGE_KEY);
     if (!raw) return DEFAULT_SUBTITLE_STYLE;
-    return { ...DEFAULT_SUBTITLE_STYLE, ...(JSON.parse(raw) as Partial<SubtitleStyleConfig>) };
+    const parsed = JSON.parse(raw) as Partial<SubtitleStyleConfig> & { highlightMode?: string };
+    return {
+      ...DEFAULT_SUBTITLE_STYLE,
+      ...parsed,
+      highlightMode:
+        parsed.highlightMode === 'word-pill' || parsed.highlightMode === 'word-color'
+          ? parsed.highlightMode
+          : 'none',
+      maxLines:
+        typeof parsed.maxLines === 'number'
+          ? Math.max(1, Math.min(5, parsed.maxLines))
+          : DEFAULT_SUBTITLE_STYLE.maxLines,
+      bgOpacity:
+        typeof parsed.bgOpacity === 'number'
+          ? Math.max(0, Math.min(1, parsed.bgOpacity))
+          : DEFAULT_SUBTITLE_STYLE.bgOpacity,
+    };
   } catch {
     return DEFAULT_SUBTITLE_STYLE;
   }
@@ -768,12 +784,13 @@ export default function App() {
         setLiveInterimText(text);
         if (text) {
           const now = Math.max(0, performance.now() - testStart);
+          const spanMs = Math.min(4500, Math.max(400, text.split(/\s+/).length * 280));
           setLiveSubtitleCue({
             id: 'test-interim',
-            startMs: now - 120,
+            startMs: Math.max(0, now - spanMs),
             endMs: now + 3500,
             text,
-            words: buildDistributedWords(text, now - 120, now + 1800),
+            words: buildDistributedWords(text, Math.max(0, now - spanMs), now + 260),
           });
         }
       },
@@ -867,12 +884,13 @@ export default function App() {
             if (text) {
               const nowMs =
                 accumulatedActiveMsRef.current + (Date.now() - segmentStartTimeRef.current);
+              const spanMs = Math.min(4500, Math.max(400, text.split(/\s+/).length * 280));
               setLiveSubtitleCue({
                 id: 'live-interim',
-                startMs: Math.max(0, nowMs - 150),
+                startMs: Math.max(0, nowMs - spanMs),
                 endMs: nowMs + 3500,
                 text,
-                words: buildDistributedWords(text, Math.max(0, nowMs - 150), nowMs + 1400),
+                words: buildDistributedWords(text, Math.max(0, nowMs - spanMs), nowMs + 260),
               });
             }
           },

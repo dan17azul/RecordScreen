@@ -547,7 +547,15 @@ export function StudioStage({
                     left: `${subtitleStyle.x * 100}%`,
                     top: `${subtitleStyle.y * 100}%`,
                     width: `${Math.min(92, subtitleStyle.maxWidthRatio * 100)}%`,
-                    height: `${Math.max(10, (subtitleStyle.fontSize / 1080) * 240)}%`,
+                    height: `${Math.max(
+                      8,
+                      ((subtitleStyle.fontSize *
+                        subtitleStyle.lineHeight *
+                        Math.max(1, Math.min(5, subtitleStyle.maxLines ?? 2))) /
+                        1080) *
+                        100 +
+                        3
+                    )}%`,
                   }}
                 >
                   {(subHovered || dragState?.kind === 'sub-move') && (

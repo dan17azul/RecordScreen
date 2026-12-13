@@ -65,7 +65,7 @@ export type SubtitlePositionPreset =
   | 'bottom-right'
   | 'custom';
 
-export type SubtitleHighlightMode = 'none' | 'box' | 'word-pill' | 'word-color';
+export type SubtitleHighlightMode = 'none' | 'word-pill' | 'word-color';
 
 export type SubtitleAnimation =
   | 'none'
@@ -97,6 +97,7 @@ export interface SubtitleStyleConfig {
   engine: TranscriptionEngine;
   language: string;
   maxWordsPerCue: number;
+  maxLines: number; // 1..5, default 2
   showLivePreviewSample: boolean;
 
   // Position & Layout
@@ -140,10 +141,15 @@ export interface SubtitleStyleConfig {
   effect3dDepth: number; // 1..12
   effect3dAngle: number; // 0..360 deg
 
-  // Highlight / Background
+  // Block Background (default 0 = 100% transparent)
+  bgColor: string;
+  bgOpacity: number; // 0..1 (0 = transparent)
+  bgRadius: number; // 0..24
+
+  // Active Word Highlight
   highlightMode: SubtitleHighlightMode;
   highlightColor: string;
-  highlightOpacity: number; // 0.1..1
+  highlightOpacity: number; // 0..1
   highlightRadius: number; // 0..24
   activeWordColor: string;
 

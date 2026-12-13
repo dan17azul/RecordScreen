@@ -51,7 +51,6 @@ const ANIMATION_OPTIONS: Array<{ id: SubtitleAnimation; label: string }> = [
 
 const HIGHLIGHT_OPTIONS: Array<{ id: SubtitleHighlightMode; label: string }> = [
   { id: 'none', label: 'Ninguno' },
-  { id: 'box', label: 'Caja fondo' },
   { id: 'word-pill', label: 'Píldora palabra' },
   { id: 'word-color', label: 'Color palabra' },
 ];
@@ -421,6 +420,35 @@ export function SubtitlesPanel({
             </div>
           </div>
         </div>
+
+        {/* Max visible lines (rows) */}
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>Máximo de filas visibles</span>
+            <span className="font-mono tabular-nums text-slate-200">
+              {config.maxLines ?? 2} {(config.maxLines ?? 2) === 1 ? 'fila' : 'filas'}
+            </span>
+          </div>
+          <div className="grid grid-cols-5 gap-1 p-0.5 rounded-md bg-[#0B0D11] border border-white/[0.08]">
+            {[1, 2, 3, 4, 5].map((rows) => {
+              const active = (config.maxLines ?? 2) === rows;
+              return (
+                <button
+                  key={rows}
+                  type="button"
+                  onClick={() => onChange((prev) => ({ ...prev, maxLines: rows }))}
+                  className={`py-1 text-xs font-mono tabular-nums rounded transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-slate-800 text-white font-semibold'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {rows}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Section 4: Font & Color / Gradient */}
@@ -782,16 +810,84 @@ export function SubtitlesPanel({
           )}
         </div>
 
-        {/* Highlight Mode */}
+        {/* Block Background (Transparent by default) */}
+        <div className="space-y-2.5 pt-2 border-t border-white/[0.06]">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-300">Fondo del subtítulo</span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                {Math.round((config.bgOpacity ?? 0) * 100) === 0
+                  ? 'Sin fondo (0%)'
+                  : `${Math.round((config.bgOpacity ?? 0) * 100)}%`}
+              </span>
+              {(config.bgOpacity ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onChange((prev) => ({ ...prev, bgOpacity: 0 }))}
+                  className="text-[11px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
+                >
+                  Quitar
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <input
+              type="range"
+              aria-label="Opacidad del fondo del subtítulo"
+              min={0}
+              max={1}
+              step={0.05}
+              value={config.bgOpacity ?? 0}
+              onChange={(e) =>
+                onChange((prev) => ({ ...prev, bgOpacity: Number(e.target.value) }))
+              }
+              className="flex-1 studio-slider"
+            />
+            {(config.bgOpacity ?? 0) > 0 && (
+              <input
+                type="color"
+                aria-label="Color de fondo del subtítulo"
+                value={config.bgColor || '#090D16'}
+                onChange={(e) => onChange((prev) => ({ ...prev, bgColor: e.target.value }))}
+                className="w-6 h-6 rounded bg-transparent border border-white/15 cursor-pointer shrink-0"
+              />
+            )}
+          </div>
+
+          {(config.bgOpacity ?? 0) > 0 && (
+            <div className="flex items-center gap-2.5">
+              <span className="text-[11px] text-slate-400 whitespace-nowrap">Redondez</span>
+              <input
+                type="range"
+                aria-label="Redondez del fondo del subtítulo"
+                min={0}
+                max={24}
+                step={1}
+                value={config.bgRadius ?? 10}
+                onChange={(e) =>
+                  onChange((prev) => ({ ...prev, bgRadius: Number(e.target.value) }))
+                }
+                className="flex-1 studio-slider"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 w-9 text-right">
+                {config.bgRadius ?? 10}px
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Active Word Highlight Mode */}
         <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-          <span className="block text-xs text-slate-300">Resaltado / Fondo</span>
-          <div className="grid grid-cols-2 gap-1.5">
+          <span className="block text-xs text-slate-300">Resaltado de palabra</span>
+          <div className="grid grid-cols-3 gap-1.5">
             {HIGHLIGHT_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => onChange((prev) => ({ ...prev, highlightMode: opt.id }))}
-                className={`py-1.5 px-2 rounded border text-[11px] transition-colors cursor-pointer ${
+                className={`py-1.5 px-2 rounded border text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
                   config.highlightMode === opt.id
                     ? 'bg-white/[0.11] border-white/25 text-white font-medium'
                     : 'bg-[#0B0D11] border-white/[0.07] text-slate-400 hover:text-slate-200'
@@ -802,15 +898,15 @@ export function SubtitlesPanel({
             ))}
           </div>
 
-          {config.highlightMode !== 'none' && (
+          {(config.highlightMode !== 'none' || config.animation === 'karaoke') && (
             <div className="flex items-center justify-between gap-2 pt-1">
-              {(config.highlightMode === 'box' || config.highlightMode === 'word-pill') && (
+              {config.highlightMode === 'word-pill' && (
                 <>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400">Fondo</span>
+                    <span className="text-[11px] text-slate-400">Píldora</span>
                     <input
                       type="color"
-                      aria-label="Color de fondo o píldora"
+                      aria-label="Color de píldora"
                       value={config.highlightColor}
                       onChange={(e) =>
                         onChange((prev) => ({ ...prev, highlightColor: e.target.value }))
@@ -822,7 +918,7 @@ export function SubtitlesPanel({
                     <span className="text-[11px] text-slate-400">Opac.</span>
                     <input
                       type="range"
-                      aria-label="Opacidad del resaltado"
+                      aria-label="Opacidad de píldora"
                       min={0.15}
                       max={1}
                       step={0.05}

@@ -200,8 +200,27 @@ export function renderSubtitlesOnCanvas(
     return null;
   }
 
-  const blockWidth = Math.max(...lines.map((l) => l.width));
-  const blockHeight = lines.length * lineHeightPx;
+  const maxLines = Math.max(1, Math.min(5, style.maxLines ?? 2));
+  let visibleLines = lines;
+
+  if (lines.length > maxLines) {
+    if (cue.id === 'live-interim' || cue.id === 'test-interim') {
+      visibleLines = lines.slice(-maxLines);
+    } else {
+      let targetLineIdx = lines.findIndex((line) => line.words.some((w) => w.isActive));
+      if (targetLineIdx === -1) {
+        targetLineIdx = lines.findIndex((line) => line.words.some((w) => !w.isPast));
+      }
+      if (targetLineIdx === -1) {
+        targetLineIdx = lines.length - 1;
+      }
+      const pageStart = Math.floor(targetLineIdx / maxLines) * maxLines;
+      visibleLines = lines.slice(pageStart, pageStart + maxLines);
+    }
+  }
+
+  const blockWidth = Math.max(...visibleLines.map((l) => l.width));
+  const blockHeight = visibleLines.length * lineHeightPx;
 
   const anchorX = canvasWidth * style.x;
   const anchorY = canvasHeight * style.y + animOffsetY;
@@ -222,19 +241,20 @@ export function renderSubtitlesOnCanvas(
     ctx.translate(-anchorX, -anchorY);
   }
 
-  // Background Box Highlight Mode
-  if (style.highlightMode === 'box') {
+  // Configurable Block Background (0 = 100% transparent by default)
+  const bgOpacity = Math.max(0, Math.min(1, style.bgOpacity ?? 0));
+  if (bgOpacity > 0) {
     ctx.save();
-    ctx.fillStyle = hexToRgba(style.highlightColor, style.highlightOpacity);
-    drawRoundedRectPath(ctx, boxLeft, boxTop, boxWidth, boxHeight, style.highlightRadius * s);
+    ctx.fillStyle = hexToRgba(style.bgColor || '#090D16', bgOpacity);
+    drawRoundedRectPath(ctx, boxLeft, boxTop, boxWidth, boxHeight, (style.bgRadius ?? 10) * s);
     ctx.fill();
     ctx.restore();
   }
 
   const startY = anchorY - blockHeight / 2 + lineHeightPx / 2;
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const line = lines[lineIdx];
+  for (let lineIdx = 0; lineIdx < visibleLines.length; lineIdx++) {
+    const line = visibleLines[lineIdx];
     const lineY = startY + lineIdx * lineHeightPx;
 
     let cursorX = anchorX - line.width / 2;
@@ -261,7 +281,7 @@ export function renderSubtitlesOnCanvas(
       }
 
       // Word Pill Highlight
-      if (style.highlightMode === 'word-pill' && word.isActive) {
+      if (style.highlightMode === 'word-pill' && word.isActive && style.highlightOpacity > 0) {
         const pillPadX = 10 * s;
         const pillPadY = 6 * s;
         ctx.save();
