@@ -16,15 +16,26 @@ export function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-export function selectSupportedRecorderMimeType(): { mimeType: string; ext: 'webm' | 'mp4' } {
-  const candidates: Array<{ mimeType: string; ext: 'webm' | 'mp4' }> = [
+export function selectSupportedRecorderMimeType(
+  preferredExt: 'webm' | 'mp4' = 'webm'
+): { mimeType: string; ext: 'webm' | 'mp4' } {
+  const webmCandidates: Array<{ mimeType: string; ext: 'webm' | 'mp4' }> = [
     { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' },
     { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm' },
     { mimeType: 'video/webm;codecs=h264,opus', ext: 'webm' },
     { mimeType: 'video/webm', ext: 'webm' },
+  ];
+
+  const mp4Candidates: Array<{ mimeType: string; ext: 'webm' | 'mp4' }> = [
+    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
     { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
     { mimeType: 'video/mp4', ext: 'mp4' },
   ];
+
+  const candidates =
+    preferredExt === 'mp4'
+      ? [...mp4Candidates, ...webmCandidates]
+      : [...webmCandidates, ...mp4Candidates];
 
   for (const candidate of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(candidate.mimeType)) {

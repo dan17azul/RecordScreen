@@ -6,7 +6,8 @@ import { findActiveCue, renderSubtitlesOnCanvas } from './subtitleRenderer';
 export async function burnSubtitlesIntoVideo(
   clip: RecordingClip,
   styleOverride?: SubtitleStyleConfig,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  preferredExt: 'webm' | 'mp4' = 'webm'
 ): Promise<{ blob: Blob; ext: 'webm' | 'mp4'; mimeType: string }> {
   const style = styleOverride ?? clip.subtitleStyle;
   const cues = clip.subtitles;
@@ -69,7 +70,7 @@ export async function burnSubtitlesIntoVideo(
     ...audioDest.stream.getAudioTracks(),
   ]);
 
-  const { mimeType, ext } = selectSupportedRecorderMimeType();
+  const { mimeType, ext } = selectSupportedRecorderMimeType(preferredExt);
   const videoBitsPerSecond = height >= 1080 ? 6_000_000 : 4_000_000;
 
   const recorder = mimeType
@@ -85,6 +86,7 @@ export async function burnSubtitlesIntoVideo(
 
   let finished = false;
   let rafId = 0;
+  let lastDrawTs = 0;
 
   const drawFrame = () => {
     ctx.drawImage(video, 0, 0, width, height);
@@ -104,9 +106,10 @@ export async function burnSubtitlesIntoVideo(
     }
   });
 
-  const renderLoop = () => {
+  const renderLoop = (now: number) => {
     if (finished) return;
-    if (!document.hidden) {
+    if (!document.hidden && now - lastDrawTs >= 31) {
+      lastDrawTs = now;
       drawFrame();
     }
     rafId = requestAnimationFrame(renderLoop);

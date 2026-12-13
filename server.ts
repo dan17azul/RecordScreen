@@ -44,12 +44,14 @@ function buildFfmpegArgs(
     compact: { x264: '28', vp9: '38', gifFps: '10', gifScale: '540' },
   };
 
-  const preset = quality === 'high' ? 'slow' : quality === 'balanced' ? 'medium' : 'veryfast';
+  const preset = quality === 'high' ? 'fast' : quality === 'balanced' ? 'veryfast' : 'ultrafast';
   const q = crfMap[quality];
 
   if (format === 'gif') {
     return [
       '-y',
+      '-threads',
+      '0',
       '-i',
       inputPath,
       '-vf',
@@ -63,6 +65,8 @@ function buildFfmpegArgs(
   if (format === 'webm') {
     return [
       '-y',
+      '-threads',
+      '0',
       '-i',
       inputPath,
       '-vf',
@@ -75,8 +79,10 @@ function buildFfmpegArgs(
       '0',
       '-deadline',
       'realtime',
+      '-row-mt',
+      '1',
       '-cpu-used',
-      quality === 'high' ? '2' : '4',
+      quality === 'high' ? '4' : '6',
       '-c:a',
       'libopus',
       '-b:a',
@@ -88,6 +94,8 @@ function buildFfmpegArgs(
   if (format === 'mkv') {
     return [
       '-y',
+      '-threads',
+      '0',
       '-i',
       inputPath,
       '-vf',
@@ -112,6 +120,8 @@ function buildFfmpegArgs(
   const extraFlags = format === 'mp4' ? ['-movflags', '+faststart'] : [];
   return [
     '-y',
+    '-threads',
+    '0',
     '-i',
     inputPath,
     '-vf',

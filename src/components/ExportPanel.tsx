@@ -150,7 +150,8 @@ export function ExportPanel({ clip, onGoToStudio, onOpenSubtitleEditor }: Export
         const burned = await burnSubtitlesIntoVideo(
           clip,
           { ...clip.subtitleStyle, enabled: true },
-          (pct) => setStatusMsg(`Incrustando subtítulos en el video (${pct}%)...`)
+          (pct) => setStatusMsg(`Incrustando subtítulos en el video (${pct}%)...`),
+          format === 'mp4' ? 'mp4' : 'webm'
         );
         sourceBlob = burned.blob;
         sourceExt = burned.ext;
@@ -280,24 +281,31 @@ export function ExportPanel({ clip, onGoToStudio, onOpenSubtitleEditor }: Export
         </div>
 
         {clip.subtitles.length > 0 ? (
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={burnSubtitles}
-                onChange={(e) => setBurnSubtitles(e.target.checked)}
-                className="rounded border-white/20 bg-[#0B0D11]"
-              />
-              <span>Incrustar en el video al exportar</span>
-            </label>
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={burnSubtitles}
+                  onChange={(e) => setBurnSubtitles(e.target.checked)}
+                  className="rounded border-white/20 bg-[#0B0D11]"
+                />
+                <span>Incrustar en el video al exportar</span>
+              </label>
 
-            <button
-              type="button"
-              onClick={handleDownloadSrt}
-              className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-            >
-              Descargar .SRT
-            </button>
+              <button
+                type="button"
+                onClick={handleDownloadSrt}
+                className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Descargar .SRT
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {burnSubtitles
+                ? 'Incrustar subtítulos animados en el video tarda aproximadamente la duración real del clip. Si buscas descarga inmediata, desmarca esta casilla y descarga el archivo .SRT.'
+                : `Sin incrustación: exporta como .${clip.sourceExt.toUpperCase()} (Nativo) al instante y adjunta el .SRT aparte.`}
+            </p>
           </div>
         ) : (
           <p className="text-[11px] text-slate-400 leading-relaxed">
@@ -340,7 +348,7 @@ export function ExportPanel({ clip, onGoToStudio, onOpenSubtitleEditor }: Export
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold">{opt.title}</span>
                     {opt.id === clip.sourceExt && !(burnSubtitles && clip.subtitles.length > 0) && (
-                      <span className="text-[11px] text-emerald-400">Nativo</span>
+                      <span className="text-[11px] text-emerald-400">Nativo · Instantáneo</span>
                     )}
                   </div>
                   <p className="text-[11px] text-slate-400 mt-0.5">{opt.desc}</p>
