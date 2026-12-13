@@ -3,9 +3,11 @@ import { TopBar } from './components/TopBar';
 import { StudioStage } from './components/StudioStage';
 import { SourcesPanel } from './components/SourcesPanel';
 import { MaskPanel } from './components/MaskPanel';
+import { SubtitlesPanel } from './components/SubtitlesPanel';
 import { ExportPanel } from './components/ExportPanel';
 import { ClipsLibrary } from './components/ClipsLibrary';
 import { GuideView } from './components/GuideView';
+import { SubtitleEditorModal } from './components/SubtitleEditorModal';
 import type {
   AudioConfig,
   CameraOverlayConfig,
@@ -16,12 +18,17 @@ import type {
   RecordingClip,
   RecordingStatus,
   ResolutionPreset,
+  SubtitleCue,
+  SubtitleStyleConfig,
   WorkspaceView,
 } from './types/studio';
 import { StudioAudioMixer } from './utils/audioMixer';
 import { createTickerWorker } from './utils/compositorWorker';
 import { generateVideoThumbnail, selectSupportedRecorderMimeType } from './utils/formatters';
+import { transcribeBlobWithLocalWhisper } from './utils/localWhisperTranscriber';
 import { getAspectMultiplier, traceCameraMaskPath } from './utils/maskGeometry';
+import { buildDistributedWords, DEFAULT_SUBTITLE_STYLE } from './utils/subtitleHelpers';
+import { WebSpeechDictationController } from './utils/webSpeechTranscriber';
 
 const DEFAULT_CAMERA_CONFIG: CameraOverlayConfig = {
   enabled: false,
@@ -62,6 +69,18 @@ function makeEven(n: number): number {
   return Math.max(2, Math.floor(n / 2) * 2);
 }
 
+const SUBTITLE_STORAGE_KEY = 'cromastudio_subtitle_style_v1';
+
+function loadInitialSubtitleStyle(): SubtitleStyleConfig {
+  try {
+    const raw = localStorage.getItem(SUBTITLE_STORAGE_KEY);
+    if (!raw) return DEFAULT_SUBTITLE_STYLE;
+    return { ...DEFAULT_SUBTITLE_STYLE, ...(JSON.parse(raw) as Partial<SubtitleStyleConfig>) };
+  } catch {
+    return DEFAULT_SUBTITLE_STYLE;
+  }
+}
+
 export default function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>('studio');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('sources');
@@ -72,6 +91,7 @@ export default function App() {
 
   const [cameraConfig, setCameraConfig] = useState<CameraOverlayConfig>(DEFAULT_CAMERA_CONFIG);
   const [audioConfig, setAudioConfig] = useState<AudioConfig>(DEFAULT_AUDIO_CONFIG);
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(loadInitialSubtitleStyle);
 
   const [fps, setFps] = useState<FrameRateOption>(30);
   const [resolution, setResolution] = useState<ResolutionPreset>('1080p');
@@ -82,6 +102,7 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [studioError, setStudioError] = useState<string | null>(null);
   const [displayCaptureBlocked, setDisplayCaptureBlocked] = useState(false);
+  const [whisperNotice, setWhisperNotice] = useState<string | null>(null);
 
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
@@ -95,8 +116,15 @@ export default function App() {
   const [micLevel, setMicLevel] = useState(0);
   const [systemLevel, setSystemLevel] = useState(0);
 
+  const [isDictationListening, setIsDictationListening] = useState(false);
+  const [isTestingDictation, setIsTestingDictation] = useState(false);
+  const [liveCueCount, setLiveCueCount] = useState(0);
+  const [liveInterimText, setLiveInterimText] = useState('');
+  const [liveSubtitleCue, setLiveSubtitleCue] = useState<SubtitleCue | null>(null);
+
   const [clips, setClips] = useState<RecordingClip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [editingSubtitlesClipId, setEditingSubtitlesClipId] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -109,6 +137,12 @@ export default function App() {
   const audioMixerRef = useRef<StudioAudioMixer | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+
+  const dictationRef = useRef<WebSpeechDictationController | null>(null);
+  const recordingSubtitlesRef = useRef<SubtitleCue[]>([]);
+  const liveCueHideTimerRef = useRef<number | null>(null);
+  const subtitleStyleRef = useRef(subtitleStyle);
+  subtitleStyleRef.current = subtitleStyle;
 
   const accumulatedActiveMsRef = useRef(0);
   const segmentStartTimeRef = useRef(0);
@@ -680,9 +714,102 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [recordingStatus]);
 
+  // Persist subtitle style preferences locally
+  useEffect(() => {
+    try {
+      localStorage.setItem(SUBTITLE_STORAGE_KEY, JSON.stringify(subtitleStyle));
+    } catch {
+      // ignore storage quota errors
+    }
+    dictationRef.current?.updateConfig(subtitleStyle.language, subtitleStyle.maxWordsPerCue);
+  }, [subtitleStyle]);
+
+  // Cleanup dictation on unmount
+  useEffect(() => {
+    return () => {
+      dictationRef.current?.stop();
+      if (liveCueHideTimerRef.current) {
+        window.clearTimeout(liveCueHideTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showTemporaryStageCue = useCallback((cue: SubtitleCue, durationMs = 2600) => {
+    setLiveSubtitleCue(cue);
+    if (liveCueHideTimerRef.current) {
+      window.clearTimeout(liveCueHideTimerRef.current);
+    }
+    liveCueHideTimerRef.current = window.setTimeout(() => {
+      setLiveSubtitleCue((curr) => (curr?.id === cue.id ? null : curr));
+    }, durationMs);
+  }, []);
+
+  const stopTestDictation = useCallback(() => {
+    dictationRef.current?.stop();
+    dictationRef.current = null;
+    setIsTestingDictation(false);
+    setIsDictationListening(false);
+    setLiveInterimText('');
+    setLiveSubtitleCue(null);
+  }, []);
+
+  const handleToggleTestDictation = useCallback(() => {
+    if (isTestingDictation) {
+      stopTestDictation();
+      return;
+    }
+
+    const testStart = performance.now();
+    const controller = new WebSpeechDictationController({
+      language: subtitleStyle.language,
+      maxWordsPerCue: subtitleStyle.maxWordsPerCue,
+      getElapsedMs: () => Math.max(0, performance.now() - testStart),
+      onInterim: (text) => {
+        setLiveInterimText(text);
+        if (text) {
+          const now = Math.max(0, performance.now() - testStart);
+          setLiveSubtitleCue({
+            id: 'test-interim',
+            startMs: now - 120,
+            endMs: now + 3500,
+            text,
+            words: buildDistributedWords(text, now - 120, now + 1800),
+          });
+        }
+      },
+      onCues: (cues) => {
+        const last = cues[cues.length - 1];
+        if (last) {
+          showTemporaryStageCue(last, 2400);
+        }
+      },
+      onStatusChange: setIsDictationListening,
+      onError: (msg) => {
+        setStudioError(msg);
+        setIsTestingDictation(false);
+      },
+    });
+
+    const started = controller.start();
+    if (started) {
+      dictationRef.current = controller;
+      setIsTestingDictation(true);
+    }
+  }, [
+    isTestingDictation,
+    showTemporaryStageCue,
+    stopTestDictation,
+    subtitleStyle.language,
+    subtitleStyle.maxWordsPerCue,
+  ]);
+
   const beginActualRecording = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    if (isTestingDictation) {
+      stopTestDictation();
+    }
 
     if (captureMode === 'custom-area' && isEditingCrop) {
       setIsEditingCrop(false);
@@ -712,12 +839,57 @@ export default function App() {
         : new MediaRecorder(combinedStream, { videoBitsPerSecond });
 
       recordedChunksRef.current = [];
+      recordingSubtitlesRef.current = [];
+      setLiveCueCount(0);
+      setLiveInterimText('');
+      setLiveSubtitleCue(null);
+
       accumulatedActiveMsRef.current = 0;
       segmentStartTimeRef.current = Date.now();
       setElapsedMs(0);
 
       const finalWidth = canvas.width;
       const finalHeight = canvas.height;
+      const styleSnapshot: SubtitleStyleConfig = { ...subtitleStyleRef.current };
+
+      if (styleSnapshot.enabled && styleSnapshot.engine === 'web-speech') {
+        const controller = new WebSpeechDictationController({
+          language: styleSnapshot.language,
+          maxWordsPerCue: styleSnapshot.maxWordsPerCue,
+          getElapsedMs: () => {
+            if (recorder.state === 'paused') {
+              return accumulatedActiveMsRef.current;
+            }
+            return accumulatedActiveMsRef.current + (Date.now() - segmentStartTimeRef.current);
+          },
+          onInterim: (text) => {
+            setLiveInterimText(text);
+            if (text) {
+              const nowMs =
+                accumulatedActiveMsRef.current + (Date.now() - segmentStartTimeRef.current);
+              setLiveSubtitleCue({
+                id: 'live-interim',
+                startMs: Math.max(0, nowMs - 150),
+                endMs: nowMs + 3500,
+                text,
+                words: buildDistributedWords(text, Math.max(0, nowMs - 150), nowMs + 1400),
+              });
+            }
+          },
+          onCues: (newCues) => {
+            recordingSubtitlesRef.current = [...recordingSubtitlesRef.current, ...newCues];
+            setLiveCueCount(recordingSubtitlesRef.current.length);
+            const latest = newCues[newCues.length - 1];
+            if (latest) {
+              showTemporaryStageCue(latest, 2200);
+            }
+          },
+          onStatusChange: setIsDictationListening,
+          onError: (msg) => setStudioError(msg),
+        });
+        dictationRef.current = controller;
+        controller.start();
+      }
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -726,6 +898,12 @@ export default function App() {
       };
 
       recorder.onstop = async () => {
+        dictationRef.current?.stop();
+        dictationRef.current = null;
+        setIsDictationListening(false);
+        setLiveInterimText('');
+        setLiveSubtitleCue(null);
+
         const finalDurationMs = accumulatedActiveMsRef.current;
         const blobType = recorder.mimeType || mimeType || 'video/webm';
         const blob = new Blob(recordedChunksRef.current, { type: blobType });
@@ -735,6 +913,8 @@ export default function App() {
         const now = new Date();
         const stamp = `${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}-${String(now.getSeconds()).padStart(2, '0')}`;
         const clipId = crypto.randomUUID();
+        const capturedSubtitles = [...recordingSubtitlesRef.current];
+
         const newClip: RecordingClip = {
           id: clipId,
           name: `grabacion-${stamp}`,
@@ -747,12 +927,40 @@ export default function App() {
           height: finalHeight,
           createdAt: Date.now(),
           thumbnailUrl,
+          subtitles: capturedSubtitles,
+          subtitleStyle: styleSnapshot,
         };
 
         setClips((prev) => [newClip, ...prev]);
         setSelectedClipId(clipId);
         setRecordingStatus('idle');
         setInspectorTab('export');
+
+        if (styleSnapshot.enabled && styleSnapshot.engine === 'whisper-local') {
+          setWhisperNotice('Transcribiendo audio localmente con Whisper en el navegador...');
+          void transcribeBlobWithLocalWhisper(
+            blob,
+            styleSnapshot.language,
+            styleSnapshot.maxWordsPerCue,
+            finalDurationMs,
+            (msg) => setWhisperNotice(msg)
+          )
+            .then((cues) => {
+              setClips((prev) =>
+                prev.map((c) => (c.id === clipId ? { ...c, subtitles: cues } : c))
+              );
+              setWhisperNotice(
+                cues.length > 0
+                  ? `Whisper local generó ${cues.length} líneas de subtítulos para ${newClip.name}.`
+                  : 'Whisper local finalizó sin detectar voz en el audio.'
+              );
+            })
+            .catch((err) => {
+              setWhisperNotice(
+                err instanceof Error ? err.message : 'No se pudo transcribir con Whisper local.'
+              );
+            });
+        }
       };
 
       mediaRecorderRef.current = recorder;
@@ -760,6 +968,8 @@ export default function App() {
       setRecordingStatus('recording');
       setStudioError(null);
     } catch {
+      dictationRef.current?.stop();
+      dictationRef.current = null;
       setRecordingStatus('idle');
       setStudioError('No se pudo iniciar la grabación con el códec del navegador.');
     }
@@ -771,8 +981,11 @@ export default function App() {
     fps,
     getMixer,
     isEditingCrop,
+    isTestingDictation,
     resolution,
+    showTemporaryStageCue,
     startMicStream,
+    stopTestDictation,
   ]);
 
   const handleStartRecording = useCallback(() => {
@@ -780,6 +993,10 @@ export default function App() {
     if (!hasScreenStream && !(cameraConfig.enabled && hasCameraStream)) {
       setStudioError('Selecciona una pantalla, ventana, área o activa la cámara antes de grabar.');
       return;
+    }
+
+    if (isTestingDictation) {
+      stopTestDictation();
     }
 
     if (!countdownEnabled) {
@@ -802,7 +1019,15 @@ export default function App() {
         setCountdownValue(current);
       }
     }, 1000);
-  }, [beginActualRecording, cameraConfig.enabled, countdownEnabled, hasCameraStream, hasScreenStream]);
+  }, [
+    beginActualRecording,
+    cameraConfig.enabled,
+    countdownEnabled,
+    hasCameraStream,
+    hasScreenStream,
+    isTestingDictation,
+    stopTestDictation,
+  ]);
 
   const handlePauseResume = useCallback(() => {
     const rec = mediaRecorderRef.current;
@@ -813,10 +1038,12 @@ export default function App() {
       accumulatedActiveMsRef.current += Date.now() - segmentStartTimeRef.current;
       setElapsedMs(accumulatedActiveMsRef.current);
       setRecordingStatus('paused');
+      dictationRef.current?.pause();
     } else if (rec.state === 'paused') {
       rec.resume();
       segmentStartTimeRef.current = Date.now();
       setRecordingStatus('recording');
+      dictationRef.current?.resume();
     }
   }, []);
 
@@ -834,6 +1061,7 @@ export default function App() {
     if (rec.state === 'recording') {
       accumulatedActiveMsRef.current += Date.now() - segmentStartTimeRef.current;
     }
+    dictationRef.current?.stop();
     if (rec.state !== 'inactive') {
       rec.stop();
     }
@@ -902,6 +1130,20 @@ export default function App() {
     [clips, selectedClipId]
   );
 
+  const editingSubtitlesClip = useMemo(
+    () => clips.find((c) => c.id === editingSubtitlesClipId) ?? null,
+    [clips, editingSubtitlesClipId]
+  );
+
+  const handleUpdateClipSubtitles = useCallback(
+    (clipId: string, subtitles: SubtitleCue[], nextStyle: SubtitleStyleConfig) => {
+      setClips((prev) =>
+        prev.map((c) => (c.id === clipId ? { ...c, subtitles, subtitleStyle: nextStyle } : c))
+      );
+    },
+    []
+  );
+
   const handleDeleteClip = useCallback((clipId: string) => {
     setClips((prev) => {
       const found = prev.find((c) => c.id === clipId);
@@ -909,6 +1151,7 @@ export default function App() {
       return prev.filter((c) => c.id !== clipId);
     });
     setSelectedClipId((curr) => (curr === clipId ? null : curr));
+    setEditingSubtitlesClipId((curr) => (curr === clipId ? null : curr));
   }, []);
 
   return (
@@ -954,6 +1197,19 @@ export default function App() {
         </div>
       )}
 
+      {whisperNotice && (
+        <div className="shrink-0 bg-blue-500/10 border-b border-blue-500/25 px-6 py-2 flex items-center justify-between gap-4 text-xs text-blue-200">
+          <span>{whisperNotice}</span>
+          <button
+            type="button"
+            onClick={() => setWhisperNotice(null)}
+            className="text-blue-200 hover:text-white cursor-pointer shrink-0"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
       {activeView === 'studio' && (
         <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
           <StudioStage
@@ -982,22 +1238,26 @@ export default function App() {
             onStartRecording={handleStartRecording}
             onPauseResume={handlePauseResume}
             onStopRecording={handleStopRecording}
+            subtitleStyle={subtitleStyle}
+            onChangeSubtitleStyle={setSubtitleStyle}
+            liveSubtitleCue={liveSubtitleCue}
           />
 
           {/* Precision Studio Inspector Sidebar */}
-          <aside className="w-full lg:w-[360px] shrink-0 border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#12151C] flex flex-col min-h-0">
+          <aside className="w-full lg:w-[375px] shrink-0 border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#12151C] flex flex-col min-h-0">
             <div className="shrink-0 p-2 border-b border-white/[0.08]">
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#0B0D11]">
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#0B0D11]">
                 {[
                   { id: 'sources' as const, label: 'Fuentes' },
-                  { id: 'mask' as const, label: 'Máscara cámara' },
+                  { id: 'mask' as const, label: 'Máscara' },
+                  { id: 'subtitles' as const, label: 'Subtítulos' },
                   { id: 'export' as const, label: 'Exportar' },
                 ].map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setInspectorTab(tab.id)}
-                    className={`py-1.5 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       inspectorTab === tab.id
                         ? 'bg-slate-800 text-white'
                         : 'text-slate-400 hover:text-slate-200'
@@ -1041,10 +1301,26 @@ export default function App() {
                 <MaskPanel config={cameraConfig} onChange={setCameraConfig} />
               )}
 
+              {inspectorTab === 'subtitles' && (
+                <SubtitlesPanel
+                  config={subtitleStyle}
+                  onChange={setSubtitleStyle}
+                  isListening={isDictationListening}
+                  isTestingDictation={isTestingDictation}
+                  onToggleTestDictation={handleToggleTestDictation}
+                  isRecordingOrPaused={isRecordingOrPaused}
+                  liveCueCount={liveCueCount}
+                  liveInterimText={liveInterimText}
+                />
+              )}
+
               {inspectorTab === 'export' && (
                 <ExportPanel
                   clip={selectedClip}
                   onGoToStudio={() => setInspectorTab('sources')}
+                  onOpenSubtitleEditor={() => {
+                    if (selectedClip) setEditingSubtitlesClipId(selectedClip.id);
+                  }}
                 />
               )}
             </div>
@@ -1060,12 +1336,24 @@ export default function App() {
             setActiveView('studio');
             setInspectorTab('export');
           }}
+          onEditSubtitles={(clipId) => {
+            setSelectedClipId(clipId);
+            setEditingSubtitlesClipId(clipId);
+          }}
           onDeleteClip={handleDeleteClip}
           onBackToStudio={() => setActiveView('studio')}
         />
       )}
 
       {activeView === 'guide' && <GuideView onBackToStudio={() => setActiveView('studio')} />}
+
+      {editingSubtitlesClip && (
+        <SubtitleEditorModal
+          clip={editingSubtitlesClip}
+          onSave={handleUpdateClipSubtitles}
+          onClose={() => setEditingSubtitlesClipId(null)}
+        />
+      )}
     </div>
   );
 }

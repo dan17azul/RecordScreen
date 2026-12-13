@@ -19,9 +19,13 @@ import type {
   FrameRateOption,
   RecordingStatus,
   ResolutionPreset,
+  SubtitleCue,
+  SubtitleStyleConfig,
 } from '../types/studio';
 import { formatDurationMs } from '../utils/formatters';
 import { getAspectMultiplier } from '../utils/maskGeometry';
+import { buildDistributedWords } from '../utils/subtitleHelpers';
+import { renderSubtitlesOnCanvas } from '../utils/subtitleRenderer';
 
 interface StudioStageProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -49,11 +53,15 @@ interface StudioStageProps {
   onStartRecording: () => void;
   onPauseResume: () => void;
   onStopRecording: () => void;
+  subtitleStyle: SubtitleStyleConfig;
+  onChangeSubtitleStyle: (updater: (prev: SubtitleStyleConfig) => SubtitleStyleConfig) => void;
+  liveSubtitleCue: SubtitleCue | null;
 }
 
 type DragMode =
   | { kind: 'cam-move'; startX: number; startY: number; origX: number; origY: number }
   | { kind: 'cam-resize'; corner: 'nw' | 'ne' | 'sw' | 'se'; startX: number; startY: number; origWidthRatio: number }
+  | { kind: 'sub-move'; startX: number; startY: number; origX: number; origY: number }
   | { kind: 'crop-move'; startX: number; startY: number; origCrop: CropRegion }
   | { kind: 'crop-resize'; handle: string; startX: number; startY: number; origCrop: CropRegion };
 
@@ -83,12 +91,17 @@ export function StudioStage({
   onStartRecording,
   onPauseResume,
   onStopRecording,
+  subtitleStyle,
+  onChangeSubtitleStyle,
+  liveSubtitleCue,
 }: StudioStageProps) {
   const stageOuterRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [stageBox, setStageBox] = useState({ width: 960, height: 540 });
   const [dragState, setDragState] = useState<DragMode | null>(null);
   const [camHovered, setCamHovered] = useState(false);
+  const [subHovered, setSubHovered] = useState(false);
   const [snapGuide, setSnapGuide] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
   const [cropAspectLock, setCropAspectLock] = useState<number | null>(null);
 
@@ -149,6 +162,18 @@ export function StudioStage({
         const delta = Math.abs(dx) > Math.abs(dy) ? dx * signX * 2 : dy * signY * 2;
         const nextWidth = Math.max(0.1, Math.min(0.75, dragState.origWidthRatio + delta));
         onChangeCameraConfig((prev) => ({ ...prev, widthRatio: Number(nextWidth.toFixed(3)) }));
+      } else if (dragState.kind === 'sub-move') {
+        let nextX = Math.max(0.1, Math.min(0.9, dragState.origX + dx));
+        let nextY = Math.max(0.08, Math.min(0.92, dragState.origY + dy));
+        const snapX = Math.abs(nextX - 0.5) < 0.015;
+        if (snapX) nextX = 0.5;
+        setSnapGuide({ x: snapX, y: false });
+        onChangeSubtitleStyle((prev) => ({
+          ...prev,
+          positionPreset: 'custom',
+          x: Number(nextX.toFixed(3)),
+          y: Number(nextY.toFixed(3)),
+        }));
       } else if (dragState.kind === 'crop-move') {
         const c = dragState.origCrop;
         const nextX = Math.max(0, Math.min(1 - c.width, c.x + dx));
@@ -189,7 +214,7 @@ export function StudioStage({
         onChangeCropRegion({ x: left, y: top, width, height });
       }
     },
-    [dragState, cropAspectLock, screenSize, onChangeCameraConfig, onChangeCropRegion]
+    [dragState, cropAspectLock, screenSize, onChangeCameraConfig, onChangeCropRegion, onChangeSubtitleStyle]
   );
 
   useEffect(() => {
@@ -205,6 +230,73 @@ export function StudioStage({
       window.removeEventListener('pointerup', handleUp);
     };
   }, [dragState, handlePointerMove]);
+
+  // Live non-recorded Subtitle Preview Canvas (renders dictation or sample phrase without burning into stream)
+  useEffect(() => {
+    let rafId = 0;
+
+    const renderPreview = () => {
+      const subCanvas = subtitleCanvasRef.current;
+      if (subCanvas) {
+        if (subCanvas.width !== canvasSize.width || subCanvas.height !== canvasSize.height) {
+          subCanvas.width = canvasSize.width;
+          subCanvas.height = canvasSize.height;
+        }
+        const ctx = subCanvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, subCanvas.width, subCanvas.height);
+
+          if (subtitleStyle.enabled && !isEditingCrop && (hasAnyVideo || liveSubtitleCue)) {
+            if (liveSubtitleCue) {
+              const nowRef =
+                recordingStatus === 'recording' ? elapsedMs : performance.now();
+              renderSubtitlesOnCanvas(
+                ctx,
+                subCanvas.width,
+                subCanvas.height,
+                subtitleStyle,
+                liveSubtitleCue,
+                nowRef
+              );
+            } else if (!isRecordingOrPaused && subtitleStyle.showLivePreviewSample && hasAnyVideo) {
+              const loopCycleMs = 2800;
+              const phaseMs = performance.now() % loopCycleMs;
+              const sampleText = 'Vista previa de subtítulos en vivo';
+              const sampleCue: SubtitleCue = {
+                id: 'sample-preview',
+                startMs: 0,
+                endMs: loopCycleMs,
+                text: sampleText,
+                words: buildDistributedWords(sampleText, 0, loopCycleMs - 300),
+              };
+              renderSubtitlesOnCanvas(
+                ctx,
+                subCanvas.width,
+                subCanvas.height,
+                subtitleStyle,
+                sampleCue,
+                phaseMs
+              );
+            }
+          }
+        }
+      }
+      rafId = requestAnimationFrame(renderPreview);
+    };
+
+    rafId = requestAnimationFrame(renderPreview);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    canvasSize.width,
+    canvasSize.height,
+    subtitleStyle,
+    isEditingCrop,
+    hasAnyVideo,
+    liveSubtitleCue,
+    recordingStatus,
+    elapsedMs,
+    isRecordingOrPaused,
+  ]);
 
   const applyCropPreset = (ratio: number | null) => {
     setCropAspectLock(ratio);
@@ -299,6 +391,12 @@ export function StudioStage({
           <canvas
             ref={canvasRef}
             className="w-full h-full block"
+          />
+
+          {/* Non-Recorded Live Subtitle Preview Canvas */}
+          <canvas
+            ref={subtitleCanvasRef}
+            className="absolute inset-0 w-full h-full pointer-events-none"
           />
 
           {/* Interactive Overlay Layer (handles never appear in recorded output) */}
@@ -420,6 +518,45 @@ export function StudioStage({
                 )}
               </div>
             )}
+
+            {/* Draggable Subtitle Position Box */}
+            {subtitleStyle.enabled &&
+              !isEditingCrop &&
+              (hasAnyVideo || liveSubtitleCue) &&
+              (liveSubtitleCue || (!isRecordingOrPaused && subtitleStyle.showLivePreviewSample)) && (
+                <div
+                  onPointerEnter={() => setSubHovered(true)}
+                  onPointerLeave={() => setSubHovered(false)}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDragState({
+                      kind: 'sub-move',
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: subtitleStyle.x,
+                      origY: subtitleStyle.y,
+                    });
+                  }}
+                  title="Arrastra para mover la posición de los subtítulos"
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 cursor-move touch-none rounded-md transition-colors ${
+                    subHovered || dragState?.kind === 'sub-move'
+                      ? 'ring-1 ring-amber-400/90 bg-amber-400/[0.06]'
+                      : 'ring-1 ring-transparent'
+                  }`}
+                  style={{
+                    left: `${subtitleStyle.x * 100}%`,
+                    top: `${subtitleStyle.y * 100}%`,
+                    width: `${Math.min(92, subtitleStyle.maxWidthRatio * 100)}%`,
+                    height: `${Math.max(10, (subtitleStyle.fontSize / 1080) * 240)}%`,
+                  }}
+                >
+                  {(subHovered || dragState?.kind === 'sub-move') && (
+                    <div className="absolute -top-6 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-[#0B0D11]/90 border border-white/15 text-[11px] font-mono tabular-nums text-amber-200 whitespace-nowrap pointer-events-none">
+                      Subtítulo · X {Math.round(subtitleStyle.x * 100)}% · Y {Math.round(subtitleStyle.y * 100)}%
+                    </div>
+                  )}
+                </div>
+              )}
 
             {/* Custom Area Crop Overlay */}
             {captureMode === 'custom-area' && isEditingCrop && hasScreenStream && (

@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
-import { Download, Film, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Captions, Download, Film, Loader2, Pencil } from 'lucide-react';
 import type { ExportFormat, ExportQuality, RecordingClip } from '../types/studio';
 import { transcodeInBrowser } from '../utils/clientTranscode';
 import { formatBytes, formatDurationMs } from '../utils/formatters';
+import { burnSubtitlesIntoVideo } from '../utils/subtitleBurner';
+import { exportCuesToSrt } from '../utils/subtitleHelpers';
+import { findActiveCue, renderSubtitlesOnCanvas } from '../utils/subtitleRenderer';
 
 interface ExportPanelProps {
   clip: RecordingClip | null;
   onGoToStudio: () => void;
+  onOpenSubtitleEditor: () => void;
 }
 
 const FORMAT_OPTIONS: Array<{
@@ -21,21 +25,65 @@ const FORMAT_OPTIONS: Array<{
   { id: 'gif', title: 'GIF animado', desc: 'Para documentación, guías y mensajería' },
 ];
 
-export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
+export function ExportPanel({ clip, onGoToStudio, onOpenSubtitleEditor }: ExportPanelProps) {
   const [format, setFormat] = useState<ExportFormat>('mp4');
   const [quality, setQuality] = useState<ExportQuality>('balanced');
   const [filename, setFilename] = useState('grabacion-cromastudio');
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewOverlayRef = useRef<HTMLCanvasElement | null>(null);
+
   useEffect(() => {
     if (clip) {
       setFilename(clip.name);
+      setBurnSubtitles(clip.subtitles.length > 0);
       setErrorMsg(null);
       setStatusMsg(null);
     }
   }, [clip]);
+
+  // Synchronized live subtitle preview over the Export video player
+  useEffect(() => {
+    if (!clip) return;
+    let rafId = 0;
+
+    const renderLoop = () => {
+      const video = previewVideoRef.current;
+      const canvas = previewOverlayRef.current;
+      if (video && canvas) {
+        const w = video.videoWidth || clip.width || 1280;
+        const h = video.videoHeight || clip.height || 720;
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          if (burnSubtitles && clip.subtitles.length > 0) {
+            const ms = video.currentTime * 1000;
+            const activeCue = findActiveCue(clip.subtitles, ms);
+            renderSubtitlesOnCanvas(
+              ctx,
+              canvas.width,
+              canvas.height,
+              { ...clip.subtitleStyle, enabled: true },
+              activeCue,
+              ms
+            );
+          }
+        }
+      }
+      rafId = requestAnimationFrame(renderLoop);
+    };
+
+    rafId = requestAnimationFrame(renderLoop);
+    return () => cancelAnimationFrame(rafId);
+  }, [clip, burnSubtitles]);
 
   if (!clip) {
     return (
@@ -68,21 +116,54 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
+  const handleDownloadSrt = () => {
+    const srt = exportCuesToSrt(clip.subtitles);
+    const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    triggerDownload(blob, 'srt');
+  };
+
   const handleExport = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
 
-    // Direct instant download when matching raw captured container at balanced/native
-    if (format === clip.sourceExt && quality === 'balanced') {
+    const shouldBurn = burnSubtitles && clip.subtitles.length > 0;
+
+    // Direct instant download when no subtitles need burning and container matches
+    if (!shouldBurn && format === clip.sourceExt && quality === 'balanced') {
       triggerDownload(clip.blob, format);
       setStatusMsg(`Descargado directamente como .${format.toUpperCase()}`);
       return;
     }
 
     setIsExporting(true);
-    setStatusMsg(`Preparando conversión a ${format.toUpperCase()}...`);
+    setStatusMsg(
+      shouldBurn
+        ? 'Preparando video para incrustar subtítulos...'
+        : `Preparando conversión a ${format.toUpperCase()}...`
+    );
 
     try {
+      let sourceBlob = clip.blob;
+      let sourceExt = clip.sourceExt;
+
+      if (shouldBurn) {
+        const burned = await burnSubtitlesIntoVideo(
+          clip,
+          { ...clip.subtitleStyle, enabled: true },
+          (pct) => setStatusMsg(`Incrustando subtítulos en el video (${pct}%)...`)
+        );
+        sourceBlob = burned.blob;
+        sourceExt = burned.ext;
+
+        if (format === sourceExt && quality === 'balanced') {
+          triggerDownload(sourceBlob, format);
+          setStatusMsg(
+            `Exportado con subtítulos en .${format.toUpperCase()} (${formatBytes(sourceBlob.size)})`
+          );
+          return;
+        }
+      }
+
       let useServerTranscode = false;
       try {
         const capRes = await fetch('./api/capabilities');
@@ -101,7 +182,7 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
         const params = new URLSearchParams({
           format,
           quality,
-          sourceExt: clip.sourceExt,
+          sourceExt,
           filename: filename.trim() || clip.name,
         });
 
@@ -110,7 +191,7 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
           headers: {
             'Content-Type': 'application/octet-stream',
           },
-          body: clip.blob,
+          body: sourceBlob,
         });
 
         if (!response.ok) {
@@ -128,8 +209,8 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
       } else {
         setStatusMsg(`Cargando motor de video en el navegador...`);
         convertedBlob = await transcodeInBrowser(
-          clip.blob,
-          clip.sourceExt,
+          sourceBlob,
+          sourceExt,
           format,
           quality,
           (pct) => setStatusMsg(`Convirtiendo a ${format.toUpperCase()} (${pct}%)...`)
@@ -138,7 +219,7 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
 
       triggerDownload(convertedBlob, format);
       setStatusMsg(
-        `Exportado como .${format.toUpperCase()} (${formatBytes(convertedBlob.size)})`
+        `Exportado${shouldBurn ? ' con subtítulos' : ''} como .${format.toUpperCase()} (${formatBytes(convertedBlob.size)})`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error inesperado al exportar.');
@@ -150,15 +231,20 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
 
   return (
     <div className="divide-y divide-white/[0.07]">
-      {/* Video Preview */}
+      {/* Video Preview with Synchronized Subtitle Overlay */}
       <div className="p-4 space-y-2.5">
-        <div className="rounded-lg overflow-hidden bg-black border border-white/[0.08] aspect-video">
+        <div className="relative rounded-lg overflow-hidden bg-black border border-white/[0.08] aspect-video">
           <video
+            ref={previewVideoRef}
             key={clip.url}
             src={clip.url}
             controls
             playsInline
-            className="w-full h-full object-contain"
+            className="w-full h-full object-contain block"
+          />
+          <canvas
+            ref={previewOverlayRef}
+            className="absolute inset-0 w-full h-full pointer-events-none"
           />
         </div>
 
@@ -171,6 +257,53 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">{formatBytes(clip.blob.size)}</span>
         </div>
+      </div>
+
+      {/* Subtitles Post-Recording Controls */}
+      <div className="p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Captions className="w-4 h-4 text-slate-400" />
+            <span className="text-xs font-semibold text-slate-200">
+              Subtítulos ({clip.subtitles.length} líneas)
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenSubtitleEditor}
+            className="px-2.5 py-1 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Pencil className="w-3 h-3" />
+            <span>Editar / transcribir</span>
+          </button>
+        </div>
+
+        {clip.subtitles.length > 0 ? (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={burnSubtitles}
+                onChange={(e) => setBurnSubtitles(e.target.checked)}
+                className="rounded border-white/20 bg-[#0B0D11]"
+              />
+              <span>Incrustar en el video al exportar</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={handleDownloadSrt}
+              className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              Descargar .SRT
+            </button>
+          </div>
+        ) : (
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            No se capturaron subtítulos durante la grabación. Puedes generarlos con Whisper local o añadir líneas manualmente en «Editar / transcribir».
+          </p>
+        )}
       </div>
 
       {/* Format & Quality */}
@@ -206,7 +339,7 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold">{opt.title}</span>
-                    {opt.id === clip.sourceExt && (
+                    {opt.id === clip.sourceExt && !(burnSubtitles && clip.subtitles.length > 0) && (
                       <span className="text-[11px] text-emerald-400">Nativo</span>
                     )}
                   </div>
@@ -267,7 +400,11 @@ export function ExportPanel({ clip, onGoToStudio }: ExportPanelProps) {
           ) : (
             <>
               <Download className="w-4 h-4" />
-              <span>Exportar .{format.toUpperCase()}</span>
+              <span>
+                {burnSubtitles && clip.subtitles.length > 0
+                  ? `Exportar .${format.toUpperCase()} con subtítulos`
+                  : `Exportar .${format.toUpperCase()}`}
+              </span>
             </>
           )}
         </button>

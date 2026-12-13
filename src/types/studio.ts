@@ -55,6 +55,102 @@ export type FrameRateOption = 30 | 60;
 export type ExportFormat = 'mp4' | 'webm' | 'mov' | 'mkv' | 'gif';
 export type ExportQuality = 'high' | 'balanced' | 'compact';
 
+export type TranscriptionEngine = 'web-speech' | 'whisper-local';
+
+export type SubtitlePositionPreset =
+  | 'bottom-center'
+  | 'middle-center'
+  | 'top-center'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'custom';
+
+export type SubtitleHighlightMode = 'none' | 'box' | 'word-pill' | 'word-color';
+
+export type SubtitleAnimation =
+  | 'none'
+  | 'fade'
+  | 'pop'
+  | 'slide-up'
+  | 'typewriter'
+  | 'karaoke'
+  | 'bounce';
+
+export type SubtitleFillMode = 'solid' | 'gradient';
+
+export interface SubtitleWord {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface SubtitleCue {
+  id: string;
+  startMs: number;
+  endMs: number;
+  text: string;
+  words?: SubtitleWord[];
+}
+
+export interface SubtitleStyleConfig {
+  enabled: boolean;
+  engine: TranscriptionEngine;
+  language: string;
+  maxWordsPerCue: number;
+  showLivePreviewSample: boolean;
+
+  // Position & Layout
+  positionPreset: SubtitlePositionPreset;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  align: 'left' | 'center' | 'right';
+  maxWidthRatio: number; // 0.35..0.95
+
+  // Typography
+  fontFamily: string;
+  fontSize: number; // px at 1080p height reference (20..96)
+  fontWeight: 400 | 600 | 700 | 800;
+  italic: boolean;
+  uppercase: boolean;
+  letterSpacing: number; // px (-2..12)
+  lineHeight: number; // multiplier (1.0..1.7)
+
+  // Color & Gradient
+  fillMode: SubtitleFillMode;
+  textColor: string;
+  gradientStart: string;
+  gradientEnd: string;
+  gradientAngle: number; // 0..360 deg
+
+  // Outline
+  outlineEnabled: boolean;
+  outlineColor: string;
+  outlineWidth: number; // 0..12
+
+  // Shadow & Glow
+  shadowEnabled: boolean;
+  shadowColor: string;
+  shadowBlur: number; // 0..32
+  shadowOffsetX: number; // -16..16
+  shadowOffsetY: number; // -16..16
+
+  // 3D Extrusion Effect
+  effect3dEnabled: boolean;
+  effect3dColor: string;
+  effect3dDepth: number; // 1..12
+  effect3dAngle: number; // 0..360 deg
+
+  // Highlight / Background
+  highlightMode: SubtitleHighlightMode;
+  highlightColor: string;
+  highlightOpacity: number; // 0.1..1
+  highlightRadius: number; // 0..24
+  activeWordColor: string;
+
+  // Animation
+  animation: SubtitleAnimation;
+}
+
 export interface RecordingClip {
   id: string;
   name: string;
@@ -67,7 +163,9 @@ export interface RecordingClip {
   height: number;
   createdAt: number;
   thumbnailUrl: string | null;
+  subtitles: SubtitleCue[];
+  subtitleStyle: SubtitleStyleConfig;
 }
 
-export type InspectorTab = 'sources' | 'mask' | 'export';
+export type InspectorTab = 'sources' | 'mask' | 'subtitles' | 'export';
 export type WorkspaceView = 'studio' | 'clips' | 'guide';

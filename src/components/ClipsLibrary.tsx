@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Download, Film, Play, Trash2 } from 'lucide-react';
+import { Captions, Download, Film, Play, Trash2 } from 'lucide-react';
 import type { RecordingClip } from '../types/studio';
 import { formatBytes, formatDurationMs } from '../utils/formatters';
 
 interface ClipsLibraryProps {
   clips: RecordingClip[];
   onExportClip: (clipId: string) => void;
+  onEditSubtitles: (clipId: string) => void;
   onDeleteClip: (clipId: string) => void;
   onBackToStudio: () => void;
 }
@@ -13,6 +14,7 @@ interface ClipsLibraryProps {
 export function ClipsLibrary({
   clips,
   onExportClip,
+  onEditSubtitles,
   onDeleteClip,
   onBackToStudio,
 }: ClipsLibraryProps) {
@@ -89,7 +91,7 @@ export function ClipsLibrary({
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-100 truncate">{clip.name}</h3>
-                    <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 font-mono tabular-nums">
+                    <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 font-mono tabular-nums flex-wrap">
                       <span>{formatDurationMs(clip.durationMs)}</span>
                       <span aria-hidden="true">·</span>
                       <span>
@@ -97,17 +99,34 @@ export function ClipsLibrary({
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{formatBytes(clip.blob.size)}</span>
+                      {clip.subtitles.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-sans text-slate-300">
+                            {clip.subtitles.length} subtítulos
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 pt-2 border-t border-white/[0.06]">
                     <button
                       type="button"
+                      onClick={() => onEditSubtitles(clip.id)}
+                      title="Editar o generar subtítulos"
+                      className="py-2 px-2.5 rounded-md border border-white/[0.08] hover:bg-white/[0.06] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Captions className="w-3.5 h-3.5" />
+                      <span>Subtítulos</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onExportClip(clip.id)}
                       className="flex-1 py-2 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Exportar formato</span>
+                      <span>Exportar</span>
                     </button>
                     <button
                       type="button"
